@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Snake — Shortest-path AI (BFS + safety check)</title>
+  <style>
+    body{background:#0b1220;color:#e6eef8;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;margin:0;height:100vh;display:flex;align-items:center;justify-content:center}
+    .wrap{width:780px;max-width:96vw;background:#07111a;padding:18px;border-radius:10px;display:grid;grid-template-columns:1fr 300px;gap:14px}
+    canvas{background:#06141b;border-radius:6px;display:block;width:100%;height:auto}
+    .panel{padding:8px;color:#94a3b8}
+    .row{display:flex;gap:8px;align-items:center}
+    .btn{background:#0ea5a0;border:none;padding:8px 12px;border-radius:8px;color:#042014;cursor:pointer}
+    .muted{color:#6b7280;font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div>
+      <h2 style="margin:6px 0;color:#e6eef8">Snake — Shortest-path AI (safe)</h2>
+      <canvas id="c" width="600" height="600"></canvas>
+    </div>
+    <div class="panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <div>
+          <div style="font-weight:700;color:#e6eef8">Controls</div>
+          <div class="muted">Arrow keys or WASD (disabled while AI on). Space = Pause</div>
+        </div>
+        <div class="row">
+          <button id="toggleAI" class="btn">Enable AI</button>
+          <button id="restart" class="btn" style="background:#4b5563;color:#e6eef8">Restart</button>
+        </div>
+      </div>
+
+      <div style="margin-top:12px">
+        <div class="muted">Settings</div>
+        <div style="margin-top:6px" class="row">
+          <label class="muted">Speed</label>
+          <input id="speed" type="range" min="3" max="15" value="8" />
+        </div>
+        <div style="margin-top:8px" class="row">
+          <label class="muted">Grid</label>
+          <input id="grid" type="range" min="10" max="30" value="20" />
+        </div>
+      </div>
+
+      <div style="margin-top:14px">
+        <div class="muted">Notes</div>
+        <ul class="muted">
+          <li>AI uses BFS to compute the shortest path to the apple, but only takes it if it remains safe.</li>
+          <li>Safety test: simulate moving along the path and verify there's still a path from head to tail (so the snake won't trap itself).</li>
+          <li>If the apple path is unsafe, AI will chase the tail (safe) until a safe apple path exists.</li>
+        </ul>
+      </div>
+
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const toggleAI = document.getElementById('toggleAI');
+  const restart = document.getElementById('restart');
+  const speedInput = document.getElementById('speed');
+  const gridInput = document.getElementById('grid');
+
+  let GRID = parseInt(gridInput.value,10);
+  let CELL = Math.floor(canvas.width / GRID);
+  let speed = parseInt(speedInput.value,10);
+
+  let snake = [];
+  let dir = {x:1,y:0};
+  let apple = null;
+  let running = true;
+  let ai = false;
+  let timer = null;
+  let plannedPath = null;
+
+  function init(){
+    GRID = parseInt(gridInput.value,10);
+    CELL = Math.floor(canvas.width / GRID);
+    snake = [
+      {x: Math.floor(GRID/2)-1, y: Math.floor(GRID/2)},
+      {x: Math.floor(GRID/2)-2, y: Math.floor(GRID/2)}
+    ];
+    dir = {x:1,y:0};
+    placeApple();
+    running = true; ai = false; plannedPath = null;
+    toggleAI.textContent = 'Enable AI';
+    resetTimer();
+    draw();
+  }
+
+  function placeApple(){
+    const occupied = new Set(snake.map(s => s.x + ',' + s.y));
+    let tries = 0;
+    while(true){
+      const ax = Math.floor(Math.random()*GRID);
+      const ay = Math.floor(Math.random()*GRID);
+      if(!occupied.has(ax+','+ay)){ apple = {x:ax,y:ay}; return; }
+      if(++tries>1000){ for(let x=0;x<GRID;x++) for(let y=0;y<GRID;y++) if(!occupied.has(x+','+y)){ apple={x,y}; return; } }
+    }
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = '#06141b'; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+    ctx.fillStyle = '#ff4d4d'; ctx.fillRect(apple.x*CELL+2, apple.y*CELL+2, CELL-4, CELL-4);
+
+    for(let i=0;i<snake.length;i++){
+      if(i===0) ctx.fillStyle = '#22c55e';
+      else if(i===snake.length-1) ctx.fillStyle = '#1d4ed8'; // tail color
+      else ctx.fillStyle = '#0ea5a0';
+      ctx.fillRect(snake[i].x*CELL+2, snake[i].y*CELL+2, CELL-4, CELL-4);
+    }
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.02)'; ctx.lineWidth = 1;
+    for(let i=0;i<=GRID;i++){ ctx.beginPath(); ctx.moveTo(i*CELL,0); ctx.lineTo(i*CELL,canvas.height); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0,i*CELL); ctx.lineTo(canvas.width,i*CELL); ctx.stroke(); }
+
+    if(plannedPath && plannedPath.length){
+      ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 3; ctx.beginPath();
+      for(let i=0;i<plannedPath.length;i++){
+        const p = plannedPath[i];
+        const cx = p.x*CELL + CELL/2, cy = p.y*CELL + CELL/2;
+        if(i===0) ctx.moveTo(cx,cy); else ctx.lineTo(cx,cy);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function neighbors(cell){
+    const res = [];
+    const dirs = [{x:1,y:0},{x:-1,y:0},{x:0,y:1},{x:0,y:-1}];
+    for(const d of dirs){
+      const nx = cell.x + d.x, ny = cell.y + d.y;
+      if(nx>=0 && nx<GRID && ny>=0 && ny<GRID) res.push({x:nx,y:ny});
+    }
+    return res;
+  }
+
+  function findPathBFS(start, goal, snakeArr){
+    const blocked = new Set(snakeArr.slice(0,-1).map(s => s.x+','+s.y));
+    const startKey = start.x+','+start.y;
+    const goalKey = goal.x+','+goal.y;
+    const q = [start];
+    const parent = new Map();
+    parent.set(startKey, null);
+
+    while(q.length){
+      const cur = q.shift();
+      const key = cur.x+','+cur.y;
+      if(key === goalKey) break;
+      for(const nb of neighbors(cur)){
+        const k = nb.x+','+nb.y;
+        if(blocked.has(k)) continue;
+        if(parent.has(k)) continue;
+        parent.set(k, key);
+        q.push(nb);
+      }
+    }
+
+    if(!parent.has(goalKey)) return null;
+
+    const path = [];
+    let curKey = goalKey;
+    while(curKey !== startKey){
+      const [cx,cy] = curKey.split(',').map(Number);
+      path.push({x:cx,y:cy});
+      curKey = parent.get(curKey);
+    }
+    path.reverse();
+    return path;
+  }
+
+  function simulatePath(snakeArr, path, applePos){
+    const sim = snakeArr.map(s => ({x:s.x,y:s.y}));
+    let eaten = false;
+    for(const step of path){
+      sim.unshift({x:step.x, y:step.y});
+      if(!eaten && step.x===applePos.x && step.y===applePos.y){ eaten = true; }
+      else { sim.pop(); }
+    }
+    return {simSnake: sim, eaten};
+  }
+
+  function isReachable(a, b, snakeArr){
+    const blocked = new Set(snakeArr.slice(0,-1).map(s => s.x+','+s.y));
+    const startKey = a.x+','+a.y; const goalKey = b.x+','+b.y;
+    const q = [a]; const seen = new Set([startKey]);
+    while(q.length){
+      const cur = q.shift(); const key = cur.x+','+cur.y;
+      if(key===goalKey) return true;
+      for(const nb of neighbors(cur)){
+        const k = nb.x+','+nb.y; if(seen.has(k)) continue; if(blocked.has(k)) continue; seen.add(k); q.push(nb);
+      }
+    }
+    return false;
+  }
+
+  function step(){
+    if(!running) return;
+    let nextCell = null;
+    plannedPath = null;
+
+    if(ai){
+      const head = {x:snake[0].x, y:snake[0].y};
+      const pathToApple = findPathBFS(head, apple, snake);
+      if(pathToApple && pathToApple.length){
+        const {simSnake} = simulatePath(snake, pathToApple, apple);
+        const simHead = {x: simSnake[0].x, y: simSnake[0].y};
+        const simTail = simSnake[simSnake.length-1];
+        if(isReachable(simHead, simTail, simSnake)){
+          plannedPath = pathToApple;
+          nextCell = plannedPath[0];
+        }
+      }
+
+      if(!nextCell){
+        const tail = snake[snake.length-1];
+        const pathToTail = findPathBFS({x:snake[0].x,y:snake[0].y}, tail, snake);
+        if(pathToTail && pathToTail.length){ plannedPath = pathToTail; nextCell = plannedPath[0]; }
+      }
+
+      if(!nextCell){
+        const head = {x:snake[0].x, y:snake[0].y};
+        const cand = neighbors(head).find(n => !snake.slice(0,-1).some(s=>s.x===n.x&&s.y===n.y));
+        if(cand) nextCell = cand;
+      }
+    } else {
+      nextCell = {x: snake[0].x + dir.x, y: snake[0].y + dir.y};
+    }
+
+    if(!nextCell){ running=false; clearInterval(timer); alert('No moves available — game over'); return; }
+    if(nextCell.x<0 || nextCell.x>=GRID || nextCell.y<0 || nextCell.y>=GRID){ running=false; clearInterval(timer); alert('Hit wall — game over'); return; }
+    if(snake.some((s,i)=> i!==snake.length-1 && s.x===nextCell.x && s.y===nextCell.y)){ running=false; clearInterval(timer); alert('Hit body — game over'); return; }
+
+    snake.unshift({x: nextCell.x, y: nextCell.y});
+    if(nextCell.x===apple.x && nextCell.y===apple.y){ placeApple(); }
+    else { snake.pop(); }
+
+    draw();
+  }
+
+  window.addEventListener('keydown',(e)=>{
+    if(ai) return;
+    if(e.key===' '){ running = !running; if(running){ resetTimer(); } else { clearInterval(timer); } }
+    if(e.key==='ArrowUp' || e.key==='w'){ if(dir.y!==1){ dir={x:0,y:-1}; } }
+    if(e.key==='ArrowDown' || e.key==='s'){ if(dir.y!==-1){ dir={x:0,y:1}; } }
+    if(e.key==='ArrowLeft' || e.key==='a'){ if(dir.x!==1){ dir={x:-1,y:0}; } }
+    if(e.key==='ArrowRight' || e.key==='d'){ if(dir.x!==-1){ dir={x:1,y:0}; } }
+  });
+
+  toggleAI.addEventListener('click', ()=>{ ai = !ai; plannedPath = null; toggleAI.textContent = ai ? 'Disable AI' : 'Enable AI'; });
+  restart.addEventListener('click', ()=>{ init(); });
+
+  speedInput.addEventListener('input',(e)=>{ speed = parseInt(e.target.value,10); resetTimer(); });
+  gridInput.addEventListener('change',(e)=>{ init(); });
+
+  function resetTimer(){ if(timer) clearInterval(timer); timer = setInterval(step, Math.max(40, 400 - speed*20)); }
+
+  init();
+})();
+</script>
+</body>
+</html>
